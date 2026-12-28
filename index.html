@@ -700,7 +700,17 @@ function markReadSilently(id){
   pendingStates.push(task);
   task.finally(()=>{pendingStates=pendingStates.filter(t=>t!==task);});
 }
-function openDetail(id){
+/* ---------- 详情与浏览器历史：手机后退应回到列表，而不是退出网站 ---------- */
+const DETAIL_HASH=/^#entry-(\d+)$/;
+function listURL(){ return location.pathname + location.search; }   // 保留 ?sharecode= 等查询串
+function detailURL(id){ return listURL() + '#entry-' + id; }
+function setDetailState(id){
+  const st=history.state||{};
+  // 已在详情里切换上/下一条时只替换当前历史条目，避免后退要按很多次
+  if(st.foloDetail) history.replaceState(Object.assign({},st,{foloDetail:id}),'',detailURL(id));
+  else history.pushState(Object.assign({},st,{foloDetail:id}),'',detailURL(id));
+}
+function openDetail(id, fromHistory){
   const e=entries.find(x=>x.id===id); if(!e) return;
   ui.selectedId=id;
   markReadSilently(id);
@@ -711,14 +721,27 @@ function openDetail(id){
   document.getElementById('app').classList.remove('no-detail');
   document.getElementById('app').classList.add('detail-open');
   if(window.innerWidth>860&&window.innerWidth<=1120) document.getElementById('detailMask').classList.add('show');
+  if(!fromHistory) setDetailState(id);
 }
-function closeDetail(){
+function closeDetailUI(){
   ui.selectedId=null;
   document.getElementById('app').classList.add('no-detail');
   document.getElementById('app').classList.remove('detail-open');
   document.getElementById('detailMask').classList.remove('show');
   renderCards();
 }
+function closeDetail(){
+  closeDetailUI();
+  // 用 UI 关闭时把当前历史条目还原为列表状态，避免留下"看似仍是详情"的一层
+  if(history.state && history.state.foloDetail){
+    history.replaceState(Object.assign({},history.state,{foloDetail:null}),'',listURL());
+  }
+}
+window.addEventListener('popstate',ev=>{
+  const id=ev.state && ev.state.foloDetail;
+  if(id) openDetail(id,true);          // 前进回到某条详情
+  else if(ui.selectedId) closeDetailUI(); // 后退：只收起详情，不再操作 history
+});
 function renderDetail(){
   const body=document.getElementById('detailBody');
   if(!ui.selectedId){body.innerHTML='';return;}
@@ -1001,6 +1024,13 @@ async function checkPageVer(){
   try{
     await mockAPI.load();
     renderAll();
+    // 直接打开 #entry-数字 的详情链接：先让当前历史条目代表列表，再压入详情
+    const hm=DETAIL_HASH.exec(location.hash);
+    if(hm){
+      history.replaceState(Object.assign({},history.state||{},{foloDetail:null}),'',listURL());
+      const hid=Number(hm[1]);
+      if(entries.some(x=>x.id===hid)) openDetail(hid);
+    }
     checkPageVer();
     if(!entries.length) toast('暂无条目：6 秒后自动首跑，或点「刷新」立即拉取');
   }catch(err){
