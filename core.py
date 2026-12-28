@@ -193,7 +193,9 @@ def _kw_hit(low, kw):
     if not k:
         return False
     if k.isascii() and len(k) <= 6 and re.fullmatch(r"[a-z0-9 .+_-]+", k):
-        return re.search(r"(?<![a-z0-9])" + re.escape(k) + r"(?![a-z0-9])", low) is not None
+        # 后边界只挡字母：Qwen4 / AI4 / GPT-5 这类"品牌名+版本号"应命中，
+        # 但 said / official 里的 ai 仍被前边界与字母后边界挡住
+        return re.search(r"(?<![a-z0-9])" + re.escape(k) + r"(?![a-z])", low) is not None
     return k in low
 
 
@@ -270,10 +272,36 @@ def _http_get(url, cfg):
         return raw, (resp.headers.get("Content-Type") or "").lower(), resp.geturl()
 
 
-def discover_feed_url(raw, base_url):
-    """从 HTML 首页的 <link rel="alternate" type="application/rss+xml|atom+xml|json> 自动发现 feed 地址。"""
+_FEED_HINT = re.compile(r"(?:^|[/._-])(?:rss|feed|atom)(?:[/._-]|\.xml|$)", re.I)
+_COMMON_FEED_PATHS = ("/rss", "/rss.xml", "/feed", "/feed.xml", "/atom.xml", "/index.xml")
+
+
+def _same_site(u, base):
+    try:
+        a = (urlparse(u).netloc or "").lower().removeprefix("www.")
+        b = (urlparse(base).netloc or "").lower().removeprefix("www.")
+        return bool(a) and a == b
+    except Exception:
+        return False
+
+
+def discover_feed_candidates(raw, base_url):
+    """自动发现 feed 候选（按优先级，最多 6 个，由 fetch_one 逐个实际验证）：
+    1) <link rel="alternate" type="application/rss+xml|atom+xml|json">
+    2) 页面链接中含 rss/feed/atom 的同域地址（如 HelloGitHub 页脚的 /rss）
+    3) 常见 feed 路径兜底
+    """
     text = raw.decode("utf-8", "ignore")
-    candidates = []
+    out = []
+
+    def add(u):
+        try:
+            full = urljoin(base_url, u.split("#")[0].strip())
+            if _same_site(full, base_url) and full not in out and len(out) < 6:
+                out.append(full)
+        except Exception:
+            pass
+
     for tag in re.findall(r"<link\b[^>]*>", text, re.I):
         if not re.search(r"rel\s*=\s*[\"']?alternate", tag, re.I):
             continue
@@ -283,8 +311,18 @@ def discover_feed_url(raw, base_url):
             continue  # 无 type 的多为 hreflang 自身链接，跳过
         typ = tm.group(1).lower()
         if any(x in typ for x in ("rss", "atom", "json", "xml")) and "markdown" not in typ:
-            candidates.append(urljoin(base_url, hm.group(1)))
-    return candidates[0] if candidates else None
+            add(hm.group(1))
+    for m in re.finditer(r"""(?:href|src)\s*=\s*["']([^"']+)["']|https?://[^\s"'<>\\]+""", text, re.I):
+        u = (m.group(1) or m.group(0)).rstrip("\"'>,;")
+        try:
+            path = urlparse(u).path or ""
+        except Exception:
+            continue
+        if _FEED_HINT.search(path):
+            add(u)
+    for p in _COMMON_FEED_PATHS:
+        add(p)
+    return out
 
 
 def fetch_one(source: dict, cfg: dict):
@@ -297,13 +335,18 @@ def fetch_one(source: dict, cfg: dict):
         discovered = None
         # 用户填的是网站首页（HTML）或解析不出条目时，自动跟随标准 feed 声明
         if not parsed.entries:
-            alt = discover_feed_url(raw, final)
-            if alt and canonical_url(alt) != canonical_url(url):
-                raw2, _, final2 = _http_get(alt, cfg)
-                p2 = feedparser.parse(raw2)
+            for alt in discover_feed_candidates(raw, final):
+                if canonical_url(alt) == canonical_url(url):
+                    continue
+                try:
+                    raw2, _, final2 = _http_get(alt, cfg)
+                    p2 = feedparser.parse(raw2)
+                except Exception:
+                    continue  # 404 / 超时 / 非 feed 页面，换下一个候选
                 if p2.entries:
                     raw, parsed, final, discovered = raw2, p2, final2, alt
                     print("[discover] %s -> %s" % (url, alt), flush=True)
+                    break
         if getattr(parsed, "bozo", 0) and not parsed.entries:
             raise ValueError("feed 解析失败：%s" % str(getattr(parsed, "bozo_exception", "unknown"))[:200])
         feed = parsed.entries or []

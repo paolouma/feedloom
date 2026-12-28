@@ -793,7 +793,7 @@ function renderSourcesModal(){
     <div class="form-row">
       <input id="newTitle" placeholder="新源标题" style="flex:1;min-width:150px">
       <input id="newUrl" placeholder="https://example.com/feed.xml" style="flex:2;min-width:220px">
-      <select id="newCat">${catOpts}<option>未分类</option></select>
+      <select id="newCat"><option>未分类</option>${catOpts}</select>
       <button class="icon-btn primary" id="btnAddSource">+ 添加订阅源</button>
     </div>
     <table class="tbl"><thead><tr><th></th><th>标题 / URL</th><th>分类</th><th>未读/条目</th><th>最近拉取</th><th>健康状态</th><th>操作</th></tr></thead><tbody>${rows}</tbody></table>

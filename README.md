@@ -27,7 +27,7 @@ python app.py
 ```
 D:/folo/
 ├── app.py            # HTTP 路由、静态页面、调度线程入口
-├── core.py           # fetch_one / normalize / infer_type / fetch_all + feed 自动发现 / 压缩解压
+├── core.py           # fetch_one / normalize / infer_type / fetch_all + feed 候选自动发现 / 压缩解压
 ├── db.py             # 建表、索引、连接与 CRUD（SQLite WAL）
 ├── config.json       # 运行参数、初始订阅源、标签规则、访问口令
 ├── index.html        # 单页 UI（原生 HTML/CSS/JS，无构建、无 CDN）
@@ -46,7 +46,7 @@ D:/folo/
 | `share_code` | `""` | 访问口令，非空时需在地址后加 `?sharecode=口令`（Cookie 记住 30 天） |
 | `first_run_delay_sec` / `interval_sec` | `6` / `1800` | 首跑延时 / 轮询周期 |
 | `fetch_timeout_sec` / `max_workers` | `10` / `6` | 单源超时 / 并发源数 |
-| `per_source_limit` / `retention_days` | `30` / `60` | 单源单轮上限 / 时效窗口 |
+| `per_source_limit` / `retention_days` | `30` / `365` | 单源单轮上限 / 时效窗口；`365` 为兼容月刊、归档型 feed（如 HelloGitHub 月刊 12 期） |
 | `video_domains` / `social_domains` | — | 视频 / 社交站域名白名单（`content_type` 推断用） |
 | `tag_rules` | 教研/教育信息化/政策等 | 关键词 → 标签，匹配标题+摘要 |
 | `category_rules` | 14 组常见分类 | 有序关键词规则 → 主题分类，按**标题**匹配、命中即停；未命中回退源分类 |
@@ -75,9 +75,10 @@ D:/folo/
 
 - 侧栏「分类」按**条目自身 category** 聚合（即自动归类结果），并按「未读数 → 条目数」把常见内容排在前面；徽标口径随当前视图的已读/未读开关同步。添加订阅源时的分类下拉也由 `/api/stats` 的 `categories` 动态生成，此处分类只作未命中规则时的兜底。
 - 新条目在归一化时自动归类；改动规则后重启服务会自动重算存量条目，也可调 `POST /api/recategorize` 手动重算（幂等）。
-- 短英文关键词（`AI` / `CI` / `API` / `App` 等）按**词边界**匹配，避免把 `said`、`official` 里的 `ai` 误判成 AI。
-- 补充规则覆盖的常见内容：国家标准/法案/出口管制 → 政策与法规；电站、电能、铁路、高铁 → 能源与交通；产线、量产、MLCC、供应链 → 产业与制造；竞业、仲裁、员工 → 企业与职场；机器人、控制器、智算中心等归入相应硬件/AI 类。
-- 当前实测：82 条内容分布在 11 个分类（人工智能 38 / 数码与硬件 17 / 游戏与影视 6 / 政策与法规 6 / 汽车与出行 5 / 效率与生活 3 / 网络与安全 2 / 能源与交通 2 / 财经与商业 1 / 产业与制造 1 / 企业与职场 1），原先 10 条回退到「技术」的兜底条目已全部自动归类，兜底残留 0。
+- 短英文关键词（`AI` / `CI` / `API` / `App` 等）按**词边界**匹配，避免把 `said`、`official` 里的 `ai` 误判成 AI；后边界只挡字母，故 `Qwen4` / `GPT-5` 这类「品牌名+版本号」仍能命中。
+- 补充规则覆盖的常见内容：国家标准/法案/出口管制 → 政策与法规；电站、电能、铁路、高铁 → 能源与交通；产线、量产、MLCC、供应链、车间、数字孪生 → 产业与制造；竞业、仲裁、员工 → 企业与职场；华尔街 → 财经与商业；动漫 → 游戏与影视；快捷指令、提醒事项 → 效率与生活；`HelloGitHub` → 开发与开源。
+- 添加订阅源时的分类下拉**默认选中「未分类」**，避免误选首个常见分类后作为兜底扩散成误判；已有源的兜底分类可用 `POST /api/sources` 的 `update` action 修正。
+- 当前实测：128 条内容分布在 12 个分类（人工智能 64 / 数码与硬件 18 / 开发与开源 12 / 政策与法规 8 / 游戏与影视 7 / 效率与生活 5 / 汽车与出行 5 / 产业与制造 2 / 网络与安全 2 / 能源与交通 2 / 财经与商业 2 / 企业与职场 1）；仅 1 条（无标题的 x.com 链接）走源分类兜底。
 
 **已读流转**：打开详情即静默把该条写入 `is_read=1`（服务端 SQLite 持久化），打开瞬间不重排列表以免卡片跳走；页面刷新、关闭详情或 60 秒同步后，该条自动归入「已读内容」。默认「聚合首页」**只显示未读**；左侧导航新增「已读内容」，手机底部导航第二项改为「✓ 已读」。顶部「◉ 未读」开关默认开启，可手动关闭以查看含已读的全部内容。
 
@@ -91,11 +92,13 @@ D:/folo/
 | 站点要求压缩请求 | AIHOT 经 TencentEdgeOne，接口与 RSS **只发压缩内容**，缺 `Accept-Encoding: gzip` 或 `br` 直接返回 406 `compression_required` |
 | 旧版错误信息构造有 bug | 解析失败时抛 `AttributeError: __getitem__`，掩盖了真实原因 |
 
-**程序已修复（无需手工改代码）**：请求统一带 `Accept-Encoding: gzip, deflate` 并自动解压；解析不出条目时会从 HTML 的 `<link rel="alternate" type="application/rss+xml|atom+xml|json">` **自动发现 feed 地址**，成功后把该源的 URL 自动改为发现的 feed 地址；错误信息改为明确提示。
+**程序已修复（无需手工改代码）**：请求统一带 `Accept-Encoding: gzip, deflate` 并自动解压；解析不出条目时按优先级**自动发现 feed 候选并逐个实际验证**：① HTML 的 `<link rel="alternate" type="application/rss+xml|atom+xml|json">`；② 页面链接中含 `rss/feed/atom` 的同域地址；③ `/rss`、`/rss.xml`、`/feed`、`/feed.xml`、`/atom.xml`、`/index.xml` 常见路径兜底。命中有效 feed 后把该源 URL 自动写回；错误信息改为明确提示。
 
-**手工方案**：直接在源管理把地址换成 `https://aihot.news/feed.xml`（该站还有 `/feed/all.xml`、`/feed/daily.xml`、`/feed/weekly.xml`、`/feed/monthly.xml` 可选）。
+**同类案例 HelloGitHub**：`https://hellogithub.com/` 首页没有 `<link rel="alternate">`，只有页脚 `<a href="https://hellogithub.com/rss">`，旧版自动发现因此失效；新版通过第 ② 策略自动切到 `/rss`（RSS 2.0，129 期月刊）。该源是**月刊**，60 天时效窗口只留 2 期，故 `retention_days` 调为 `365`（其余 4 个源的 feed 全部落在 60 天内，放宽窗口对它们零影响），现可拉到 12 期。
 
-排错顺序：① 源管理看「健康状态 / 最近拉取」→ ② 确认地址是 feed 而非首页（浏览器打开应看到 XML）→ ③ `curl --compressed <地址>` 验证是否需要压缩头 → ④ 点「↻ 刷新」立即重拉。
+**手工方案**：直接在源管理把地址换成 `https://aihot.news/feed.xml`（该站还有 `/feed/all.xml`、`/feed/daily.xml`、`/feed/weekly.xml`、`/feed/monthly.xml` 可选）；HelloGitHub 用 `https://hellogithub.com/rss`（`/rss.xml` 等价）。
+
+排错顺序：① 源管理看「健康状态 / 最近拉取」→ ② 确认地址是 feed 而非首页（浏览器打开应看到 XML）→ ③ `curl --compressed <地址>` 验证是否需要压缩头 → ④ 点「↻ 刷新」立即重拉 → ⑤ 仍无内容时看 `/api/fetch` 的 `failed` 或 `last_error`。
 
 ## 七、数据校验与实测结果 ✅
 
@@ -116,7 +119,7 @@ SELECT COUNT(*) FROM entries WHERE published_at < datetime('now', '-60 days');
 | 6 秒首跑产出时间线 | 有数据 | ✅ 50 条，`last_run` 已写入 |
 | 连续两轮新增数 | 0 | ✅ 第二轮 `new=0` |
 | `dedupe_key` 重复 | 0 | ✅ 0 |
-| 超 60 天条目 | 0 | ✅ 0 |
+| 超时效窗口条目 | 0 | ✅ 0 |
 | 孤儿条目 | 0 | ✅ 0 |
 | 类型分布 | ≥3 类 | ✅ **5 类**：article 34 / picture 12 / social 2 / video 1 / audio 1 |
 | 失效源隔离 | 写 `last_error` 不中断 | ✅ 1 个坏源报错，其余 3 源正常入库 |
@@ -127,9 +130,9 @@ SELECT COUNT(*) FROM entries WHERE published_at < datetime('now', '-60 days');
 | OPML 导出 | OPML 2.0 | ✅ 正常返回 XML |
 | 语法与引用 | 无错 | ✅ `py_compile`、`node --check`、DOM id 引用检查通过 |
 
-**补充校验（自动分类与已读视图）**：`recategorize` 二次调用 `updated=0`（幂等）；`/api/stats` 的 `categories` 返回 14 组规则；前端侧栏按条目自身 category 聚合，实测渲染 11 个常见分类并按未读数排序，点击分类筛选、聚合首页=未读数、已读视图全部为已读，均通过。
+**补充校验（自动分类与已读视图）**：`recategorize` 二次调用 `updated=0`（幂等）；`/api/stats` 的 `categories` 返回 14 组规则；前端侧栏按条目自身 category 聚合，实测渲染 12 个常见分类并按未读数排序，点击分类筛选、聚合首页=未读数、已读视图全部为已读，均通过；自动发现候选、词边界回归（`said`/`official` 不命中，`Qwen4` 命中）实测通过。
 
-**当前状态**：演示源及其条目、失效示例源均已从数据库、配置与代码中删除；当前 3 个真实源（IT之家、少数派、AIhot `/feed.xml`）、82 条内容全部来自真实 RSS 抓取，类型 article 63 / picture 19，自动归类为 11 个常见分类，未读 59 / 已读 23（数字随定时拉取变化）；去重、时效、孤儿、净化等校验项仍为 0 异常。
+**当前状态**：演示源及其条目、失效示例源均已从数据库、配置与代码中删除；当前 5 个真实源（IT之家、少数派、AIhot `/feed.xml`、radarai `/feed.xml`、HelloGitHub `/rss`）、128 条内容全部来自真实 RSS 抓取，类型 article 107 / picture 21，自动归类为 12 个常见分类，未读 104 / 已读 24（数字随定时拉取变化）；5 源全部健康、异常源 0，去重、时效、孤儿、净化等校验项仍为 0 异常。
 
 ## 八、注意事项与风险
 
@@ -139,7 +142,7 @@ SELECT COUNT(*) FROM entries WHERE published_at < datetime('now', '-60 days');
 - ⚠️ **抓取合规**：RSSHub 严格反爬路由随源站改版失效；源站条款与抓取频率需自行判断。本 MVP 未引入 Folo / RSSHub 代码，无 AGPL 传染风险。
 - ⚠️ **时间口径**：统一 UTC 入库、前端本地化显示；Windows 本地时区与 feed 解析时间不混用。
 - ⚠️ **安全**：`content_html` 经白名单净化（剥离 script / style / iframe / on* 属性），所有 SQL 参数化查询。
-- 💡 与设计方案的 2 处必要偏差（为「手机也能运行」）：`host` 由 `127.0.0.1` 改 `0.0.0.0`；新增可选 `share_code` 网关（沿用既有 `?sharecode=` 模式）。其余（WAL、并发、去重、五类推断、OPML、调度）严格按第 6–12 节实现；曾用于首跑验收的内置示例 feed 已移除。
+- 💡 与设计方案的 3 处必要偏差：为「手机也能运行」把 `host` 由 `127.0.0.1` 改 `0.0.0.0`、新增可选 `share_code` 网关（沿用既有 `?sharecode=` 模式）；为兼容月刊/归档型 feed 把 `retention_days` 由 `60` 放宽为 `365`（已验证其余源 feed 全在 60 天内，不引入旧内容）。其余（WAL、并发、去重、五类推断、OPML、调度）严格按第 6–12 节实现；曾用于首跑验收的内置示例 feed 已移除。
 - 💡 **内容类型视图**：清除演示源后，真实源当前只有「文章 / 图片」两类有数据；五类卡片模板与推断规则仍在，添加 B站 / 播客 / 微博等 RSS 地址后即会自动出现视频、音频、社交视图。
-- 💡 **自动发现的边界**：只识别页面 `<link rel="alternate">` 声明的标准 feed，不做正文抓取、不自建 RSSHub；无声明的站点仍需手工找到 feed 地址或借助 RSSHub 生成的 URL。
+- 💡 **自动发现的边界**：候选仅限同域、最多 6 个且必须实际解析出条目才采纳，不做正文抓取、不自建 RSSHub；页面无任何 feed 线索且常见路径都失效时，仍需手工找到地址或借助 RSSHub 生成的 URL。
 - 💡 **自动分类的边界**：基于 `config.category_rules` 的标题关键词规则（非语义 AI 分类），按声明顺序命中即停，未命中回退到源分类；调整关键词顺序或内容后重启或调 `POST /api/recategorize` 即可重算，重算是幂等的。
