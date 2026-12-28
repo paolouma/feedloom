@@ -78,10 +78,12 @@ D:/folo/
 |---|---|---|
 | `host` / `port` | `0.0.0.0` / `8765` | 绑定地址；改回 `127.0.0.1` 则仅本机可访问 |
 | `share_code` | `""` | 访问口令，非空时需在地址后加 `?sharecode=口令`（Cookie 记住 30 天） |
-| `first_run_delay_sec` / `interval_sec` | `6` / `1800` | 首跑延时 / 轮询周期 |
+| `first_run_delay_sec` / `interval_sec` | `6` / `3600` | 首跑延时 / 轮询周期（`3600` 为 402 源规模下调高后的值） |
 | `fetch_timeout_sec` / `max_workers` | `10` / `6` | 单源超时 / 并发源数 |
 | `per_source_limit` / `retention_days` | `30` / `365` | 单源单轮上限 / 时效窗口；`365` 为兼容月刊、归档型 feed（如 HelloGitHub 月刊 12 期） |
 | `video_domains` / `social_domains` | — | 视频 / 社交站域名白名单（`content_type` 推断用） |
+| `article_domains` | 微信相关 2 个 | 正文多图仍判「文章」的域名，避免公众号长文误落图片视图 |
+| `image_page_rules` | `www.yac8.com` | RSS 不带图的图片站：域名 → `{include, max}`，抓条目文章页补作品图（见第十二章） |
 | `tag_rules` | 教研/教育信息化/政策等 | 关键词 → 标签，匹配标题+摘要 |
 | `category_rules` | 14 组常见分类 | 有序关键词规则 → 主题分类，按**标题**匹配、命中即停；未命中回退源分类 |
 | `initial_sources` | 2 个 | 首次启动幂等写入（按 URL 去重） |
@@ -290,3 +292,46 @@ SELECT COUNT(*) FROM entries WHERE published_at < datetime('now', '-60 days');
 `request()` 走浏览器 `fetch`，`Content-Encoding: gzip` 由浏览器透明解压；`/api/entry` 位于 `_gate` 之后，同样受访问凭证保护。`page_ver` 随 `index.html` 变化，已打开的旧标签页 60 秒内自动刷新到新版。
 
 > 注意：改 `app.py` / `index.html` 需重启服务，而重启会触发一次首跑全量拉取（约 6 分钟），期间接口耗时偏高属正常，完成后恢复。
+
+## 十二、特殊站点适配：RSS 不带图的图片站（书法网）
+
+**现象**：源「书法网」（`http://www.yac8.com/rss.asp?typeStr=&maxNum=50`）在「图片」视图里一条都不显示，卡片也没有缩略图。
+
+**根因**：该站 RSS 的 `<item>` 只有标题、链接、`description` 纯文本 —— **无 `<img>`、无 `<enclosure>`、无 `media:thumbnail`**（50 个 item 统计均为 0）。因此 `extract_media` 返回空、`infer_type` 落到默认 `article`，前端 `cardHTML` 对文章类型本就不渲染媒体块；作品图实际藏在 `news/<id>.html` 文章页里（如 `../upFiles/infoImg/202610/xxx.jpg`）。
+
+**修复机制**：`config.image_page_rules` 按**源域名**白名单启用「文章页补图」，`core.enrich_images_from_page()` 抓条目链接页、提取图片绝对地址并回填：
+
+| 环节 | 做法 |
+|---|---|
+| 解码 | 先 UTF-8，失败回退 GB18030（兼容 GBK / GB2312 站点） |
+| 过滤 | `urljoin` 转绝对地址；只保留命中 `include` 子串（书法网为 `upFiles/infoImg`）且为常见图片后缀的地址，自动排除 `inc_img` 等站点 UI 图 |
+| 上限 | 每条目最多 `max`（当前 6）张，去重 |
+| 落库 | 命中则写 `cover_url` / `media_urls`，并把 `content_type` 改为 `picture` |
+| 防重复抓 | `fetch_one` 先查该源「已入库且带封面」的 URL 集合，命中即跳过，只在**新条目**时抓文章页；异常吞掉返回空列表，不中断整轮 |
+
+配置示例：
+
+```json
+"image_page_rules": {
+  "www.yac8.com": { "include": ["upFiles/infoImg"], "max": 6 }
+}
+```
+
+**实测结果**（源 id=10，30 条）：30 条全部补图成功、0 失败，`content_type` 全为 `picture`，每条目 2–6 张作品图；全局 `picture` 由 30 增至 60，`/api/entries?type=picture` 正常返回书法网 30 条。图片为原站绝对地址、无防盗链（无 Referer 请求亦返回 200），前端 `imgTag` 带 `referrerpolicy="no-referrer"` 与之匹配；本项目只存外链、不下载媒体，图片由浏览器直连原站，**不占用快解析 1Mb 带宽**。
+
+**存量回填**：`upsert_entry` 是 `INSERT OR IGNORE`（已有条目不更新），所以改代码后需对已入库条目回填一次。用项目自身函数按 URL 补图并 UPDATE 即可（本次已执行）：
+
+```
+python -c "
+import json,db,core
+cfg=json.load(open('config.json',encoding='utf-8'))
+rule=core._image_page_rule({'url':'http://www.yac8.com/rss.asp'},cfg)
+c=db.connect()
+for i,u in list(c.execute(\"SELECT id,url FROM entries WHERE source_id=10 AND cover_url IS NULL\")):
+    imgs=core.enrich_images_from_page(u,rule,cfg)
+    if imgs: c.execute(\"UPDATE entries SET content_type='picture',cover_url=?,media_urls=? WHERE id=?\",(imgs[0],json.dumps(imgs,ensure_ascii=False),i))
+c.commit(); c.close()
+"
+```
+
+> 注意：改 `core.py` / `config.json` 需重启服务生效，而重启会触发一次首跑全量拉取（402 源约 6–8 分钟），期间接口偏慢属正常。补图只作用于配置了白名单的源，其余 401 个源不受影响；每轮最多新增数十次文章页请求。

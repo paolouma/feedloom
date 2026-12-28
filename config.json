@@ -21,6 +21,12 @@
     "mp.weixin.qq.com",
     "wechat2rss.xlab.app"
   ],
+  "image_page_rules": {
+    "www.yac8.com": {
+      "include": ["upFiles/infoImg"],
+      "max": 6
+    }
+  },
   "social_domains": [
     "weibo.com",
     "xiaohongshu.com",

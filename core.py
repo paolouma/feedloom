@@ -275,6 +275,49 @@ def _http_get(url, cfg):
         return raw, (resp.headers.get("Content-Type") or "").lower(), resp.geturl()
 
 
+def _image_page_rule(source, cfg):
+    """按源域名取「文章页补图」规则；未配置返回 None。"""
+    dom = _domain(source.get("url") or "")
+    for key, rule in (cfg.get("image_page_rules") or {}).items():
+        if _hit(dom, [key]):
+            return rule
+    return None
+
+
+def enrich_images_from_page(url, rule, cfg):
+    """RSS 不带图的图片站（如书法网）：抓条目链接页，提取作品图绝对地址。
+
+    只取命中 include 子串且为常见图片后缀的地址，过滤站点 UI 图；不下载媒体文件。
+    异常一律吞掉返回空列表，避免拖垮整轮拉取。
+    """
+    try:
+        raw, _, final = _http_get(url, cfg)
+        text = None
+        for enc in ("utf-8", "gb18030"):
+            try:
+                text = raw.decode(enc)
+                break
+            except UnicodeDecodeError:
+                continue
+        if text is None:
+            text = raw.decode("utf-8", "ignore")
+        include = [s.lower() for s in (rule.get("include") or [])]
+        maxn = int(rule.get("max", 6))
+        out = []
+        for src in re.findall(r'<img\b[^>]*?src=["\']([^"\']+)["\']', text, re.I):
+            u = urljoin(final, src.strip())
+            low = u.lower()
+            if include and not any(k in low for k in include):
+                continue
+            if low.split("?")[0].endswith((".jpg", ".jpeg", ".png", ".webp", ".gif", ".avif")) and u not in out:
+                out.append(u)
+            if len(out) >= maxn:
+                break
+        return out
+    except Exception:
+        return []
+
+
 _FEED_HINT = re.compile(r"(?:^|[/._-])(?:rss|feed|atom)(?:[/._-]|\.xml|$)", re.I)
 _COMMON_FEED_PATHS = ("/rss", "/rss.xml", "/feed", "/feed.xml", "/atom.xml", "/index.xml")
 
@@ -368,6 +411,21 @@ def fetch_one(source: dict, cfg: dict):
             prepared.append((published, entry))
         prepared.sort(key=lambda x: x[0], reverse=True)
         prepared = prepared[:limit]
+        # RSS 本身不带图的图片站：按域名白名单从文章页补作品图，并归入「图片」视图。
+        # 已入库且带封面的条目跳过，避免每轮重复抓文章页。
+        rule = _image_page_rule(source, cfg)
+        if rule:
+            with db.connect() as conn:
+                known = {r[0] for r in conn.execute(
+                    "SELECT url FROM entries WHERE source_id=? AND cover_url IS NOT NULL", (sid,))}
+            for _, entry in prepared:
+                if entry.get("cover_url") or entry["url"] in known:
+                    continue
+                imgs = enrich_images_from_page(entry["url"], rule, cfg)
+                if imgs:
+                    entry["cover_url"] = imgs[0]
+                    entry["media_urls"] = imgs
+                    entry["content_type"] = "picture"
         added = 0
         with db.connect() as conn:
             for _, entry in prepared:
