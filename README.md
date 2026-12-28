@@ -30,6 +30,15 @@ python -m pip install -r requirements.txt
 # 2. 启动（Windows / macOS / Linux 均可）
 python app.py
 ```
+
+> 🖱 **桌面快捷方式（Windows）**：双击桌面上的 `阅聚合.cmd` 即可。`launcher.py --serve` 先探测服务——已在运行就直接打开页面，未运行则拉起服务并自动打开浏览器；控制台窗口显示启动信息与手机访问地址，**关闭窗口即停止服务**。`python launcher.py --check` 只探测状态、不打开浏览器。快捷方式丢失时可新建一个 `.cmd`，内容如下（Python 不在 PATH 时把 `python` 换成解释器完整路径）：
+>
+> ```cmd
+> @echo off
+> chcp 65001 >nul
+> cd /d D:\folo
+> python launcher.py --serve
+> ```
 <img width="1210" height="869" alt="2" src="https://github.com/user-attachments/assets/42a99b49-aa7c-4b8f-b989-0af7ac11a97d" />
 
 | 端 | 地址 | 说明 |
