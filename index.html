@@ -472,11 +472,15 @@ const postJSON = (url, body) => request(url, {method:'POST', headers:{'Content-T
 /* ---------- 4. 数据层：内存镜像 + 真实 /api/* ---------- */
 const mockAPI = {
   async load(){
-    const [sr, er, st] = await Promise.all([
-      request('/api/sources'), request('/api/entries?limit=100000'), request('/api/stats')
+    // 首屏只取最近 300 条（公网隧道下约 200KB），后台再分批补齐，避免等数十 MB 白屏
+    const [sr, first, st] = await Promise.all([
+      request('/api/sources'), request('/api/entries?limit=300'), request('/api/stats')
     ]);
-    sources = sr.items||[]; entries = er.items||[]; statsCache = st;
+    sources = sr.items||[]; statsCache = st;
     meta.last_run = st.last_run;
+    const base = first.items||[];
+    if(!entries.length) entries = base;
+    backfill(st.total||0, base);
     return st;
   },
   getEntries(p={}){
@@ -513,6 +517,30 @@ const mockAPI = {
   postFetch(body){ return postJSON('/api/fetch',body||{}); },
   async getOPML(){ return await request('/api/opml'); }
 };
+
+/* 后台分批补齐全量条目：完成后原子替换，不阻塞首屏、不覆盖本地已读/收藏状态 */
+let _backfilling = false;
+async function backfill(total, base){
+  if(_backfilling) return;
+  _backfilling = true;
+  try{
+    const CHUNK = 600;
+    let all = base.slice();
+    while(all.length < total){
+      const r = await request('/api/entries?limit='+CHUNK+'&offset='+all.length);
+      const got = r.items||[];
+      if(!got.length) break;
+      all = all.concat(got);
+    }
+    if(all.length > entries.length){
+      const local = new Map(entries.map(e=>[e.id,e]));
+      all.forEach(e=>{ const o=local.get(e.id); if(o){ e.is_read=o.is_read; e.is_starred=o.is_starred; } });
+      entries = all;
+      renderAll();
+    }
+  }catch(e){ /* 首屏已可用，补齐失败静默，等下次 60 秒同步重试 */ }
+  finally{ _backfilling = false; }
+}
 
 /* ---------- 5. 视图状态 ---------- */
 const ui = {view:'all', category:null, source:null, type:'all', q:'', unread:true, starred:false,
@@ -766,15 +794,30 @@ function renderDetail(){
     ${e.author?`<div class="detail-meta">作者：${esc(e.author)}</div>`:''}
     ${media}
     <div class="detail-summary">${esc(e.summary||'（无摘要）')}</div>
-    <div class="detail-content">${e.content_html||'<p>（该源仅提供摘要，点「打开原文」查看全文）</p>'}</div>
+    <div class="detail-content">${e.content_html===undefined?'<p>正在加载正文…</p>':(e.content_html||'<p>（该源仅提供摘要，点「打开原文」查看全文）</p>')}</div>
     <div class="detail-tags">${(e.tags||[]).map(t=>`<span class="chip tag"># ${esc(t)}</span>`).join('')}<span class="chip">${esc(e.category)}</span></div>
     <div class="hint-line">正文已在服务端按白名单净化（剥离 script / on* 属性）；视频与音频不内嵌下载，点击「打开原文」跳转源站。</div>`;
+  if(e.content_html===undefined) loadDetailContent(e);
   body.scrollTop=0;
   document.getElementById('btnDetailRead').textContent=e.is_read?'✓ 已读':'✓ 标为已读';
   document.getElementById('btnDetailRead').classList.toggle('on',!!e.is_read);
   document.getElementById('btnDetailStar').textContent=e.is_starred?'★ 已收藏':'★ 收藏';
   document.getElementById('btnDetailStar').classList.toggle('on',!!e.is_starred);
   document.getElementById('btnDetailLink').href=e.url||'#';
+}
+/* 列表不含正文，打开详情时按需取单条（服务端已净化），避免全量响应 */
+async function loadDetailContent(e){
+  const box=()=>document.querySelector('#detailBody .detail-content');
+  try{
+    const r=await request('/api/entry?id='+e.id);
+    const it=r&&r.item; if(!it) return;
+    const cur=entries.find(x=>x.id===e.id); if(!cur) return;
+    cur.content_html=it.content_html||'';
+    if(ui.selectedId===e.id && box())
+      box().innerHTML=cur.content_html||'<p>（该源仅提供摘要，点「打开原文」查看全文）</p>';
+  }catch(err){
+    if(ui.selectedId===e.id && box()) box().textContent='正文加载失败，可点「打开原文」查看';
+  }
 }
 function stepDetail(delta){
   if(!lastVisible.length) return;

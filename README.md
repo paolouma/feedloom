@@ -272,3 +272,21 @@ SELECT COUNT(*) FROM entries WHERE published_at < datetime('now', '-60 days');
   ```
   python -c "import db; c=db.connect(); c.execute(\"DELETE FROM entries WHERE source_id IN (SELECT id FROM sources WHERE url LIKE '%wechat2rss%')\"); c.execute(\"DELETE FROM sources WHERE url LIKE '%wechat2rss%'\"); c.commit(); c.close()"
   ```
+
+### 6. 大批量源下的白屏修复（本次实测）
+
+**根因**：前端 `mockAPI.load()` 原先一次性请求 `/api/entries?limit=100000`。导入 395 个公众号后共 4165 条、含微信文章正文，单响应 **58.18 MB**（`content_html` 占 83%）；经 1Mb 快解析隧道需约 8 分钟，前端 `await` 期间页面一直空白。服务端、映射与口令网关本身都正常（公网页面 200 / 61890 字节 / 0.7 秒）。
+
+**修复**（`app.py` + `index.html`）：
+
+| 改动 | 效果 |
+|---|---|
+| 后端 `_send` 对 >4KB 且客户端支持 gzip 的响应压缩 | `stats` 116KB → 20KB，`sources` 116KB → 20KB |
+| `/api/entries` 列表不再返回 `content_html` | 全量 58.18MB → 9.76MB（gzip 3.44MB） |
+| 新增 `GET /api/entry?id=<id>` 返回单条完整（含净化后正文） | 详情按需取，单次约 2.7KB |
+| 前端 `load()` 首屏只取 300 条并立即渲染 | **首屏传输 206KB**，公网约 1–2 秒 |
+| 后台 `backfill()` 每批 600 条补齐、完成后原子替换 | 侧栏统计与筛选逐步恢复全量；替换时保留本地已读/收藏状态 |
+
+`request()` 走浏览器 `fetch`，`Content-Encoding: gzip` 由浏览器透明解压；`/api/entry` 位于 `_gate` 之后，同样受访问凭证保护。`page_ver` 随 `index.html` 变化，已打开的旧标签页 60 秒内自动刷新到新版。
+
+> 注意：改 `app.py` / `index.html` 需重启服务，而重启会触发一次首跑全量拉取（约 6 分钟），期间接口耗时偏高属正常，完成后恢复。

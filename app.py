@@ -2,6 +2,7 @@
 
 启动：python app.py   （默认 0.0.0.0:8765，电脑与同一 WiFi 下的手机均可访问）
 """
+import gzip
 import html
 import json
 import os
@@ -48,6 +49,13 @@ class Handler(BaseHTTPRequestHandler):
     def _send(self, data, ctype="application/json; charset=utf-8", status=200, extra=None):
         if isinstance(data, str):
             data = data.encode("utf-8")
+        # 大响应按客户端能力 gzip 压缩：微信正文等长文本可缩小到 1/6，公网隧道下尤为关键
+        ae = (self.headers.get("Accept-Encoding") or "").lower()
+        if status == 200 and len(data) > 4096 and "gzip" in ae:
+            data = gzip.compress(data, 6)
+            extra = dict(extra or {})
+            extra["Content-Encoding"] = "gzip"
+            extra["Vary"] = "Accept-Encoding"
         self.send_response(status)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(data)))
@@ -135,7 +143,19 @@ class Handler(BaseHTTPRequestHandler):
                 f["starred"] = query.get("starred", [""])[0] in ("1", "true", "yes")
                 with db.connect() as conn:
                     items, total = db.query_entries(conn, f)
+                # 列表不返回正文（占全量响应 8 成），详情按需走 /api/entry
+                items = [{k: v for k, v in it.items() if k != "content_html"} for it in items]
                 return self._json({"ok": True, "items": items, "total": total}, extra=extra)
+            if path == "/api/entry":
+                try:
+                    sid = int(query.get("id", [""])[0])
+                except (TypeError, ValueError):
+                    return self._err("无效的 id", 400)
+                with db.connect() as conn:
+                    row = conn.execute("SELECT * FROM entries WHERE id=?", (sid,)).fetchone()
+                if not row:
+                    return self._err("条目不存在", 404)
+                return self._json({"ok": True, "item": db.row_to_dict(row)}, extra=extra)
             if path == "/api/sources":
                 with db.connect() as conn:
                     return self._json({"ok": True, "items": db.list_sources(conn)}, extra=extra)
