@@ -1,7 +1,7 @@
 {
   "host": "0.0.0.0",
   "port": 8765,
-  "share_code": "",
+  "share_code": "ov5b7287r3go",
   "first_run_delay_sec": 6,
   "interval_sec": 1800,
   "fetch_timeout_sec": 10,

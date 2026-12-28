@@ -9,10 +9,12 @@
 异常时弹出 Windows 提示框，方便在没有控制台的情况下看到原因。
 """
 
+import json
 import os
 import subprocess
 import sys
 import time
+import urllib.parse
 import urllib.request
 import webbrowser
 
@@ -22,10 +24,20 @@ URL = "http://127.0.0.1:8765/"
 HEALTH = URL + "api/health"
 
 
-def healthy(timeout=0.8):
-    """服务是否可访问。"""
+def share_suffix():
+    """config.json 设了 share_code 时，自动给地址带上访问口令。"""
     try:
-        with urllib.request.urlopen(HEALTH, timeout=timeout) as resp:
+        with open(os.path.join(BASE, "config.json"), encoding="utf-8") as f:
+            code = json.load(f).get("share_code") or ""
+    except Exception:
+        code = ""
+    return ("?sharecode=" + urllib.parse.quote(code)) if code else ""
+
+
+def healthy(timeout=0.8):
+    """服务是否可访问。健康检查同样受口令网关保护，探测需带码。"""
+    try:
+        with urllib.request.urlopen(HEALTH + share_suffix(), timeout=timeout) as resp:
             return resp.status == 200
     except Exception:
         return False
@@ -43,12 +55,12 @@ def alert(message):
 def serve():
     """桌面启动器调用：前台运行服务，窗口可见，关闭窗口即停止服务。"""
     if healthy():
-        print("阅聚合服务已在运行，直接打开页面：%s" % URL)
-        webbrowser.open(URL)
+        print("阅聚合服务已在运行，直接打开页面：%s" % (URL + share_suffix()))
+        webbrowser.open(URL + share_suffix())
         return
     print("正在启动阅聚合服务……关闭本窗口即停止服务。")
     import threading
-    timer = threading.Timer(2.5, lambda: webbrowser.open(URL))
+    timer = threading.Timer(2.5, lambda: webbrowser.open(URL + share_suffix()))
     timer.daemon = True
     timer.start()
     subprocess.call([sys.executable, APP], cwd=BASE)
@@ -81,10 +93,10 @@ def main():
                 break
             time.sleep(0.5)
         else:
-            alert("服务进程已启动，但 15 秒内未就绪。\n请稍后手动打开：%s" % URL)
+            alert("服务进程已启动，但 15 秒内未就绪。\n请稍后手动打开：%s" % (URL + share_suffix()))
             return
 
-    webbrowser.open(URL)
+    webbrowser.open(URL + share_suffix())
 
 
 if __name__ == "__main__":
