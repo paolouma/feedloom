@@ -260,3 +260,15 @@ SELECT COUNT(*) FROM entries WHERE published_at < datetime('now', '-60 days');
 ⚠️ 已适配一处坑：微信文章正文普遍含多图，旧 `infer_type` 的「≥2 张 `<img>` 即判 picture」规则会把公众号长文全判进「图片」视图。现新增 `config.article_domains`（`mp.weixin.qq.com`、`wechat2rss.xlab.app`），在图片判断之前命中即返回 `article`；实测 20 条全部为 article，封面与媒体链接仍保留。**改 core.py / config.json 后需重启服务生效。**
 
 > 注意：微信图片有防盗链，公开收录服务自带图片反向代理（`img-proxy`），本项目不下载媒体、只存外链；源站条款、抓取合规与微信账号风险需自行判断，聚合器侧 30 分钟一轮属正常订阅频率。
+
+### 5. 批量导入免费列表（本次实测）
+
+- 来源 `https://wechat2rss.xlab.app/list/all`（`/list/all.html` 会 308 到此）：按 `<h2>` 分类 + `<p><a href=".../feed/<id>.xml">名称</a></p>` 提取，共 **395 个**，分组为 安全 326 / 开发 12 / 其他 8 / 用户提交 49；URL 无重复。
+- 批量添加走 `POST /api/sources` 的 `add` action（源 URL 有 UNIQUE 约束，重复会返回「该订阅地址已存在」）。兜底分类用 `core.infer_category(公众号名)` 命中关键词规则，未命中按组回退：安全 → 网络与安全、开发 → 开发与开源、其他 / 用户提交 → 效率与生活。
+- 实测结果：402 源（原有 7 + 新增 395）、4163 条（其中公众号 3958 条）、`article` 4134 / `picture` 29、14 组常见分类；4 个源站侧失败（2 个空 feed、2 个 404），只写 `last_error` 不中断整轮。重复 `dedupe_key`、孤儿条目、超 365 天、净化残留均为 0。
+- ⚠️ **规模代价**：一次全量拉取 402 源耗时约 **6 分 30 秒**，期间服务响应变慢（health 探测可能超时），每轮下载数百 MB。故 `interval_sec` 由 1800 调为 **3600**（1 小时一轮），`max_workers` 保持 6；若只想看部分号，建议在源管理里停用其余源。改 `interval_sec` 后需重启服务，而**重启会触发一次首跑全量拉取**。
+- 回滚：源与条目都存在 `data/folo.db`（不入库），按 URL 删除即可：
+
+  ```
+  python -c "import db; c=db.connect(); c.execute(\"DELETE FROM entries WHERE source_id IN (SELECT id FROM sources WHERE url LIKE '%wechat2rss%')\"); c.execute(\"DELETE FROM sources WHERE url LIKE '%wechat2rss%'\"); c.commit(); c.close()"
+  ```
