@@ -1,0 +1,145 @@
+# 阅聚合 · 多源内容聚合工具（MVP）
+
+> 结论先行：按 `DESIGN-MVP.md` 落地的可运行程序已完工。`python app.py` 启动后，**电脑浏览器**打开 `http://127.0.0.1:8765/`，**手机**（同一 WiFi）打开启动时打印的局域网地址（本次为 `http://172.16.61.81:8765/`）。两端访问同一套服务、同一份数据，页面由响应式 CSS 自动切换三栏 / 单栏布局。
+
+## 一、快速启动
+
+```bash
+# 1. 安装唯一依赖（已安装可跳过）
+python -m pip install -r requirements.txt
+
+# 2. 启动（Windows / macOS / Linux 均可）
+python app.py
+```
+
+| 端 | 地址 | 说明 |
+|---|---|---|
+| 💻 电脑 | `http://127.0.0.1:8765/` | PC 三栏：左导航 / 中时间线 / 右详情 |
+| 📱 手机 | `http://<电脑局域网IP>:8765/` | 单栏 + 底部 5 项导航 + 抽屉，适配刘海安全区 |
+| 📲 平板 | 同上 | 861–1120px 详情变右侧浮层抽屉 |
+
+启动后 **6 秒自动首跑**，之后每 30 分钟一轮；页面顶部「↻ 刷新」可手动立即拉取。电脑与手机的状态（已读 / 收藏 / 源管理）实时共享，前端另每 60 秒静默同步一次。
+
+> 📌 手机访问要点：手机与电脑必须连同一 WiFi；Windows 首次启动如弹「允许访问网络」请选**允许**；若局域网 IP 变化，以启动时打印的地址为准。
+
+## 二、目录结构
+
+```
+D:/folo/
+├── app.py            # HTTP 路由、静态页面、调度线程入口
+├── core.py           # fetch_one / normalize / infer_type / fetch_all + feed 自动发现 / 压缩解压
+├── db.py             # 建表、索引、连接与 CRUD（SQLite WAL）
+├── config.json       # 运行参数、初始订阅源、标签规则、访问口令
+├── index.html        # 单页 UI（原生 HTML/CSS/JS，无构建、无 CDN）
+├── prototype.html    # 原始前端模型图/交互原型（虚拟数据，保留参考）
+├── DESIGN-MVP.md     # 技术设计方案 v1.0
+├── requirements.txt  # feedparser==6.0.*
+├── .gitignore
+└── data/folo.db      # 运行时生成，不入库
+```
+
+## 三、配置说明（`config.json`）
+
+| 键 | 默认 | 作用 |
+|---|---|---|
+| `host` / `port` | `0.0.0.0` / `8765` | 绑定地址；改回 `127.0.0.1` 则仅本机可访问 |
+| `share_code` | `""` | 访问口令，非空时需在地址后加 `?sharecode=口令`（Cookie 记住 30 天） |
+| `first_run_delay_sec` / `interval_sec` | `6` / `1800` | 首跑延时 / 轮询周期 |
+| `fetch_timeout_sec` / `max_workers` | `10` / `6` | 单源超时 / 并发源数 |
+| `per_source_limit` / `retention_days` | `30` / `60` | 单源单轮上限 / 时效窗口 |
+| `video_domains` / `social_domains` | — | 视频 / 社交站域名白名单（`content_type` 推断用） |
+| `tag_rules` | 教研/教育信息化/政策等 | 关键词 → 标签，匹配标题+摘要 |
+| `category_rules` | 14 组常见分类 | 有序关键词规则 → 主题分类，按**标题**匹配、命中即停；未命中回退源分类 |
+| `initial_sources` | 2 个 | 首次启动幂等写入（按 URL 去重） |
+
+初始源仅 2 个真实公开 feed：**IT之家**、**少数派**。演示源与内置示例 feed 已按用户要求彻底清除，配置与代码中均不再生成演示数据。
+
+## 四、HTTP API 速查
+
+| 方法 | 路径 | 参数 / Body | 返回 |
+|---|---|---|---|
+| GET | `/` `/index.html` | — | 单页 UI |
+| GET | `/api/entries` | `category,type,source,q,unread,starred,limit=50,offset=0` | `{ok,items,total}` |
+| GET | `/api/sources` | — | `{ok,items}` |
+| GET | `/api/stats` | — | 总数/未读/收藏/类型与分类分布/源健康/`last_run`/`categories`（常见分类规则组列表） |
+| GET | `/api/health` | — | `{ok,last_run,sources_ok,sources_fail}` |
+| GET | `/api/opml` | — | `application/xml`，OPML 2.0 |
+| POST | `/api/sources` | `{action:add\|update\|delete\|toggle,id?,title?,url?,category?,enabled?}` | `{ok}` |
+| POST | `/api/entries/state` | `{ids:[...],field:is_read\|is_starred,value:0\|1}` | `{ok,updated}` |
+| POST | `/api/fetch` | `{source_id?}` | `{ok,new,failed}` |
+| POST | `/api/recategorize` | — | `{ok,updated}`，按当前规则重算存量条目分类 |
+
+## 五、自动分类与已读视图
+
+**常见分类（`config.category_rules`，14 组，按标题关键词、顺序优先、命中即停）**：教育教研、政策与法规、汽车与出行、能源与交通、人工智能、数码与硬件、产业与制造、开发与开源、网络与安全、科学前沿、游戏与影视、财经与商业、企业与职场、效率与生活。未命中时回退到订阅源自身的分类。
+
+- 侧栏「分类」按**条目自身 category** 聚合（即自动归类结果），并按「未读数 → 条目数」把常见内容排在前面；徽标口径随当前视图的已读/未读开关同步。添加订阅源时的分类下拉也由 `/api/stats` 的 `categories` 动态生成，此处分类只作未命中规则时的兜底。
+- 新条目在归一化时自动归类；改动规则后重启服务会自动重算存量条目，也可调 `POST /api/recategorize` 手动重算（幂等）。
+- 短英文关键词（`AI` / `CI` / `API` / `App` 等）按**词边界**匹配，避免把 `said`、`official` 里的 `ai` 误判成 AI。
+- 补充规则覆盖的常见内容：国家标准/法案/出口管制 → 政策与法规；电站、电能、铁路、高铁 → 能源与交通；产线、量产、MLCC、供应链 → 产业与制造；竞业、仲裁、员工 → 企业与职场；机器人、控制器、智算中心等归入相应硬件/AI 类。
+- 当前实测：82 条内容分布在 11 个分类（人工智能 38 / 数码与硬件 17 / 游戏与影视 6 / 政策与法规 6 / 汽车与出行 5 / 效率与生活 3 / 网络与安全 2 / 能源与交通 2 / 财经与商业 1 / 产业与制造 1 / 企业与职场 1），原先 10 条回退到「技术」的兜底条目已全部自动归类，兜底残留 0。
+
+**已读流转**：打开详情即静默把该条写入 `is_read=1`（服务端 SQLite 持久化），打开瞬间不重排列表以免卡片跳走；页面刷新、关闭详情或 60 秒同步后，该条自动归入「已读内容」。默认「聚合首页」**只显示未读**；左侧导航新增「已读内容」，手机底部导航第二项改为「✓ 已读」。顶部「◉ 未读」开关默认开启，可手动关闭以查看含已读的全部内容。
+
+## 六、常见故障排查：添加了网站首页却抓不到内容
+
+**现象**：添加 `https://aihot.news/` 后条目数为 0，源管理里健康状态显示报错。
+
+| 原因 | 说明 |
+|---|---|
+| 填的是 HTML 首页，不是 feed 地址 | MVP 只接标准 RSS/Atom/JSON Feed；首页会被 feedparser 判为「非 feed」 |
+| 站点要求压缩请求 | AIHOT 经 TencentEdgeOne，接口与 RSS **只发压缩内容**，缺 `Accept-Encoding: gzip` 或 `br` 直接返回 406 `compression_required` |
+| 旧版错误信息构造有 bug | 解析失败时抛 `AttributeError: __getitem__`，掩盖了真实原因 |
+
+**程序已修复（无需手工改代码）**：请求统一带 `Accept-Encoding: gzip, deflate` 并自动解压；解析不出条目时会从 HTML 的 `<link rel="alternate" type="application/rss+xml|atom+xml|json">` **自动发现 feed 地址**，成功后把该源的 URL 自动改为发现的 feed 地址；错误信息改为明确提示。
+
+**手工方案**：直接在源管理把地址换成 `https://aihot.news/feed.xml`（该站还有 `/feed/all.xml`、`/feed/daily.xml`、`/feed/weekly.xml`、`/feed/monthly.xml` 可选）。
+
+排错顺序：① 源管理看「健康状态 / 最近拉取」→ ② 确认地址是 feed 而非首页（浏览器打开应看到 XML）→ ③ `curl --compressed <地址>` 验证是否需要压缩头 → ④ 点「↻ 刷新」立即重拉。
+
+## 七、数据校验与实测结果 ✅
+
+> 下表为**首次验收时（含演示源）**的记录；演示数据清除后的当前状态见表格下方说明。
+
+校验 SQL（可在 `data/folo.db` 上直查）：
+
+```sql
+SELECT content_type, COUNT(*) FROM entries GROUP BY content_type;
+SELECT s.title, s.last_fetch, s.last_error, COUNT(e.id)
+FROM sources s LEFT JOIN entries e ON e.source_id = s.id GROUP BY s.id;
+SELECT dedupe_key, COUNT(*) FROM entries GROUP BY dedupe_key HAVING COUNT(*) > 1;
+SELECT COUNT(*) FROM entries WHERE published_at < datetime('now', '-60 days');
+```
+
+| 校验项 | 期望 | 实测（2026-12-28 首跑） |
+|---|---|---|
+| 6 秒首跑产出时间线 | 有数据 | ✅ 50 条，`last_run` 已写入 |
+| 连续两轮新增数 | 0 | ✅ 第二轮 `new=0` |
+| `dedupe_key` 重复 | 0 | ✅ 0 |
+| 超 60 天条目 | 0 | ✅ 0 |
+| 孤儿条目 | 0 | ✅ 0 |
+| 类型分布 | ≥3 类 | ✅ **5 类**：article 34 / picture 12 / social 2 / video 1 / audio 1 |
+| 失效源隔离 | 写 `last_error` 不中断 | ✅ 1 个坏源报错，其余 3 源正常入库 |
+| `/api/stats` 与库内一致 | 一致 | ✅ 50 = 50；源条目数一致 |
+| 正文净化 | 无 `<script>` / `on*` | ✅ 0 条残留 |
+| 筛选 → 阅读 → 收藏闭环 | 可用 | ✅ `POST /api/entries/state` 实测 `updated=1`，收藏筛选返回 1 |
+| 源管理增/停/删 | 可用 | ✅ add / toggle / delete 均返回 `ok` |
+| OPML 导出 | OPML 2.0 | ✅ 正常返回 XML |
+| 语法与引用 | 无错 | ✅ `py_compile`、`node --check`、DOM id 引用检查通过 |
+
+**补充校验（自动分类与已读视图）**：`recategorize` 二次调用 `updated=0`（幂等）；`/api/stats` 的 `categories` 返回 14 组规则；前端侧栏按条目自身 category 聚合，实测渲染 11 个常见分类并按未读数排序，点击分类筛选、聚合首页=未读数、已读视图全部为已读，均通过。
+
+**当前状态**：演示源及其条目、失效示例源均已从数据库、配置与代码中删除；当前 3 个真实源（IT之家、少数派、AIhot `/feed.xml`）、82 条内容全部来自真实 RSS 抓取，类型 article 63 / picture 19，自动归类为 11 个常见分类，未读 59 / 已读 23（数字随定时拉取变化）；去重、时效、孤儿、净化等校验项仍为 0 异常。
+
+## 八、注意事项与风险
+
+- ⚠️ **网络暴露面**：默认绑定 `0.0.0.0` 是为了手机可访问，仅限于可信局域网；如需在公网/陌生 WiFi 使用，务必在 `config.json` 设置 `share_code`，或改回 `127.0.0.1`。
+- ⚠️ **公众号**：MVP 只接受已转成标准 RSS 的地址，不含扫码授权；下一阶段接 we-mp-rss / Wechat2RSS 需交出真实微信身份，建议专门小号、仅内网部署。
+- ⚠️ **图片防盗链**：所有图片 `referrerpolicy="no-referrer"` + `loading="lazy"`，外链失效时自动回退到本地 SVG 占位封面；仅存元数据与摘要，**不下载媒体文件**。
+- ⚠️ **抓取合规**：RSSHub 严格反爬路由随源站改版失效；源站条款与抓取频率需自行判断。本 MVP 未引入 Folo / RSSHub 代码，无 AGPL 传染风险。
+- ⚠️ **时间口径**：统一 UTC 入库、前端本地化显示；Windows 本地时区与 feed 解析时间不混用。
+- ⚠️ **安全**：`content_html` 经白名单净化（剥离 script / style / iframe / on* 属性），所有 SQL 参数化查询。
+- 💡 与设计方案的 2 处必要偏差（为「手机也能运行」）：`host` 由 `127.0.0.1` 改 `0.0.0.0`；新增可选 `share_code` 网关（沿用既有 `?sharecode=` 模式）。其余（WAL、并发、去重、五类推断、OPML、调度）严格按第 6–12 节实现；曾用于首跑验收的内置示例 feed 已移除。
+- 💡 **内容类型视图**：清除演示源后，真实源当前只有「文章 / 图片」两类有数据；五类卡片模板与推断规则仍在，添加 B站 / 播客 / 微博等 RSS 地址后即会自动出现视频、音频、社交视图。
+- 💡 **自动发现的边界**：只识别页面 `<link rel="alternate">` 声明的标准 feed，不做正文抓取、不自建 RSSHub；无声明的站点仍需手工找到 feed 地址或借助 RSSHub 生成的 URL。
+- 💡 **自动分类的边界**：基于 `config.category_rules` 的标题关键词规则（非语义 AI 分类），按声明顺序命中即停，未命中回退到源分类；调整关键词顺序或内容后重启或调 `POST /api/recategorize` 即可重算，重算是幂等的。
