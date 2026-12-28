@@ -1,6 +1,8 @@
 # 阅聚合 · 多源内容聚合工具（MVP）
 
 > 结论先行：按 `DESIGN-MVP.md` 落地的可运行程序已完工。`python app.py` 启动后，**电脑浏览器**打开 `http://127.0.0.1:8765/`，**手机**（同一 WiFi）打开启动时打印的局域网地址（本次为 `http://172.16.61.81:8765/`）。两端访问同一套服务、同一份数据，页面由响应式 CSS 自动切换三栏 / 单栏布局。
+> <img width="1207" height="872" alt="1" src="https://github.com/user-attachments/assets/30716e13-bcc2-468c-b7b0-e02deede0567" />
+
 
 ## 一、快速启动
 
@@ -11,6 +13,7 @@ python -m pip install -r requirements.txt
 # 2. 启动（Windows / macOS / Linux 均可）
 python app.py
 ```
+<img width="1210" height="869" alt="2" src="https://github.com/user-attachments/assets/42a99b49-aa7c-4b8f-b989-0af7ac11a97d" />
 
 | 端 | 地址 | 说明 |
 |---|---|---|
@@ -25,6 +28,7 @@ python app.py
 启动后 **6 秒自动首跑**，之后每 30 分钟一轮；页面顶部「↻ 刷新」可手动立即拉取。电脑与手机的状态（已读 / 收藏 / 源管理）实时共享，前端另每 60 秒静默同步一次。
 
 > 📌 手机访问要点：手机与电脑必须连同一 WiFi；Windows 首次启动如弹「允许访问网络」请选**允许**；若局域网 IP 变化，以启动时打印的地址为准。
+<img width="1200" height="867" alt="3" src="https://github.com/user-attachments/assets/c7b1e41b-5e3d-4e6a-84a8-694598b11074" />
 
 ## 二、目录结构
 
