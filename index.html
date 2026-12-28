@@ -26,9 +26,11 @@ a:hover{text-decoration:underline}
 ::-webkit-scrollbar-thumb{background:#d6dae3;border-radius:8px}
 ::-webkit-scrollbar-thumb:hover{background:#bcc3d0}
 
-.app{display:grid;grid-template-columns:238px minmax(0,1fr) clamp(390px,26vw,560px);height:100vh;overflow:hidden}
+.app{display:grid;grid-template-columns:238px minmax(0,1fr) clamp(390px,26vw,560px);
+  grid-template-rows:minmax(0,1fr);grid-auto-rows:0;height:100vh;overflow:hidden}
 .app.no-detail{grid-template-columns:238px minmax(0,1fr)}
-.app.no-detail .detail{display:none}
+/* 详情面板永远不参与换行占位：一旦落到隐式第二行，主区高度会被砍半，卡片首屏只剩 2~3 条 */
+.app.no-detail #detail{display:none}
 
 /* ---------- 左侧导航 ---------- */
 .sidebar{background:var(--panel);border-right:1px solid var(--line);display:flex;flex-direction:column;min-height:0}
@@ -514,8 +516,9 @@ const mockAPI = {
 
 /* ---------- 5. 视图状态 ---------- */
 const ui = {view:'all', category:null, source:null, type:'all', q:'', unread:true, starred:false,
-  limit:50, selectedId:null, modal:null};
+  limit:100, selectedId:null, modal:null};
 let lastVisible = [];
+let lastFilterSig = '';
 
 function filtered(params={}){
   const p={category:ui.category,source:ui.source,type:ui.type,q:ui.q,
@@ -569,7 +572,7 @@ function renderNav(){
   nav.querySelectorAll('.nav-item').forEach(btn=>btn.onclick=()=>{
     const d=btn.dataset;
     ui.view=d.nav||'all'; ui.category=d.cat||null; ui.source=d.src?Number(d.src):null;
-    ui.limit=50; closeSide(); renderAll();
+    ui.limit=100; closeSide(); renderAll();
   });
   document.querySelectorAll('#mobileBar button').forEach(b=>{
     const m=b.dataset.m;
@@ -612,6 +615,10 @@ function renderTop(){
 }
 
 function renderCards(){
+  // 切换分类/类型/视图/搜索/未读开关时回到列表顶部，避免沿用旧滚动位置导致"只看到末尾两三条"
+  const sig=[ui.view,ui.category,ui.source,ui.type,ui.q,ui.unread,ui.starred].join('|');
+  const feed=document.getElementById('feed');
+  if(sig!==lastFilterSig){ lastFilterSig=sig; if(feed) feed.scrollTop=0; }
   const res=filtered({limit:ui.limit});
   lastVisible=res.items;
   const box=document.getElementById('feedInner');
@@ -914,6 +921,14 @@ document.getElementById('btnStarred').onclick=()=>{
   if(ui.view==='read'){ui.view='all';ui.starred=true;} else ui.starred=!ui.starred;
   renderAll();
 };
+// 滚动接近底部时自动续载，列表不会停在"只有两三条"的错觉上
+document.getElementById('feed').addEventListener('scroll',ev=>{
+  const f=ev.currentTarget;
+  if(f.scrollTop+f.clientHeight >= f.scrollHeight-260){
+    const more=document.getElementById('btnMore');
+    if(more) more.click();
+  }
+},{passive:true});
 document.getElementById('btnFetch').onclick=doFetch;
 document.getElementById('btnMFetch').onclick=doFetch;
 document.getElementById('btnMenu').onclick=openSide;
@@ -924,7 +939,7 @@ document.querySelectorAll('#mobileBar button').forEach(b=>b.onclick=()=>{
   const m=b.dataset.m;
   if(m==='all'||m==='unread'||m==='starred'||m==='read'){
     if(ui.view==='read'&&m!=='read') ui.unread=true;   // 从已读视图返回时恢复「只看未读」
-    ui.view=m; ui.category=null; ui.source=null; ui.limit=50;
+    ui.view=m; ui.category=null; ui.source=null; ui.limit=100;
     if(ui.selectedId) closeDetail();
     renderAll();
   }else if(m==='cats'){openSide();}
@@ -962,10 +977,31 @@ document.addEventListener('keydown',ev=>{
   }
 });
 
+/* 页面版本检测：服务端改了 index.html 后，已打开的旧标签页自动刷新，避免停留在旧布局 */
+let pageVer=null, pageReloading=false;
+async function checkPageVer(){
+  try{
+    const h=await request('/api/health');
+    if(!h.page_ver) return;
+    if(pageVer===null){pageVer=h.page_ver;return;}
+    if(h.page_ver!==pageVer){
+      pageVer=h.page_ver;
+      if(pageReloading) return;
+      pageReloading=true;
+      toast('检测到页面更新，即将自动刷新…');
+      setTimeout(()=>{
+        if(!ui.modal && document.activeElement.tagName!=='INPUT') location.reload();
+        else pageReloading=false;
+      },2500);
+    }
+  }catch(e){}
+}
+
 (async function init(){
   try{
     await mockAPI.load();
     renderAll();
+    checkPageVer();
     if(!entries.length) toast('暂无条目：6 秒后自动首跑，或点「刷新」立即拉取');
   }catch(err){
     document.getElementById('feedInner').innerHTML=
@@ -974,7 +1010,7 @@ document.addEventListener('keydown',ev=>{
   // 首跑完成后自动补一次数据（无需手动刷新）
   setTimeout(async()=>{ try{await reload();}catch(e){} }, 8000);
   // 每 60 秒静默同步一次，多端（电脑/手机）状态保持一致
-  setInterval(async()=>{ if(!ui.modal) { try{await reload();}catch(e){} } }, 60000);
+  setInterval(async()=>{ if(!ui.modal) { try{await reload();checkPageVer();}catch(e){} } }, 60000);
 })();
 
 </script>

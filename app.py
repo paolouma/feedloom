@@ -147,9 +147,14 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/health":
                 with db.connect() as conn:
                     st = db.get_stats(conn)
+                try:
+                    page_ver = int(os.path.getmtime(os.path.join(BASE_DIR, "index.html")))
+                except OSError:
+                    page_ver = 0
                 return self._json({"ok": True, "last_run": st["last_run"],
                                    "sources_ok": st["sources_ok"],
-                                   "sources_fail": st["sources_fail"]}, extra=extra)
+                                   "sources_fail": st["sources_fail"],
+                                   "page_ver": page_ver}, extra=extra)
             if path == "/api/opml":
                 with db.connect() as conn:
                     srcs = db.list_sources(conn)
