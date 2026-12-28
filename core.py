@@ -79,6 +79,9 @@ def infer_type(fe, source, cfg):
     hit = lambda rules: any(_hit(d, rules) for d in doms if d)
     if hit(cfg.get("video_domains", [])):
         return "video"
+    # 正文含多图的长文（典型如微信公众号文章）仍是文章，不落入图片视图
+    if hit(cfg.get("article_domains", [])):
+        return "article"
     body = _entry_html(fe)
     imgs = re.findall(r"<img\b", body, re.I)
     if fe.get("media_thumbnail") or fe.get("media_content") or len(imgs) >= 2:

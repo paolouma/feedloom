@@ -17,6 +17,10 @@
     "vimeo.com",
     "weibo.com/tv"
   ],
+  "article_domains": [
+    "mp.weixin.qq.com",
+    "wechat2rss.xlab.app"
+  ],
   "social_domains": [
     "weibo.com",
     "xiaohongshu.com",
