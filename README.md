@@ -335,3 +335,21 @@ c.commit(); c.close()
 ```
 
 > 注意：改 `core.py` / `config.json` 需重启服务生效，而重启会触发一次首跑全量拉取（402 源约 6–8 分钟），期间接口偏慢属正常。补图只作用于配置了白名单的源，其余 401 个源不受影响；每轮最多新增数十次文章页请求。
+
+### 7. 宽屏图片宫格美化（本次实测）
+
+**现象**：书法网的竖条作品图在宽屏下被 `.grid-3` 三等分整行，三张窄图分散在近千像素宽的灰色条带里，视觉上「图片距离太远」。
+
+**改动**（`index.html`）：
+
+| 位置 | 原样式 | 现样式 |
+|---|---|---|
+| `.grid-3` | `grid repeat(3,1fr)` + 整行灰底 | `flex` 紧凑并排 + `width:fit-content` + `max-width:640px` 的浅色圆角画布（padding 8px、gap 6px），靠左且紧贴内容 |
+| `.grid-3 img` | 仅 `height:118px`（竖条图只占格子一角） | 高 160px、`width:auto`、`object-fit:contain`，按作品真实比例并排、不裁切长卷 |
+| `.card-media img` | `width:100%;height:auto;object-fit:cover` | 限高 210px + `contain`，避免单张竖长图被拉成超高（视频封面仍 `cover`） |
+| 详情 `.gallery img` | `height:110px;object-fit:cover` | `height:170px;object-fit:contain`，保证作品全貌 |
+| 移动端 | `.grid-3 img{height:92px}` | 高 120px、`max-width:140px` |
+
+**深链接**：`?type=picture` 直接打开图片视图，`?source=<源id>` 只看某源，可与 `?sharecode=` 叠加，例如 `http://<域名>/?sharecode=<口令>&type=picture&source=10` 直达书法网图片列表。`listURL()` 保留查询串，详情历史与后退逻辑不受影响。
+
+**实测**：Edge headless 1600×1000 截图对比，三张竖条图由横贯整行变为约 260px 宽的紧凑画布、间距 6px；`node --check` 通过；`page_ver` 随 `index.html` 更新，已打开的旧标签页 60 秒内自动刷新到新版（改前端不需要重启服务）。
